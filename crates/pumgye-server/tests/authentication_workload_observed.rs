@@ -131,7 +131,7 @@ impl v1::workload_authentication_receipts_server::WorkloadAuthenticationReceipts
         Ok(Response::new(v1::WorkloadReceiptTimeReply {
             request_id: q.request_id,
             owner_now_ms: 1_000_100,
-            remaining_ms: if mode == 3 { 40 } else { 700 },
+            remaining_ms: 700,
             receipt_sha256: Sha256::digest(q.receipt).to_vec(),
             clock_domain: workload_epoch::decode(&c.identity_authority_epoch)
                 .unwrap()
@@ -382,15 +382,16 @@ async fn workload_observed_wrapper_digest_identity_and_lifecycle() {
             .await
             .is_err()
     );
-    mode.store(3, Ordering::Release);
+    mode.store(0, Ordering::Release);
     let expires = slot
         .observe(owner.clone(), c.clone(), [5; 32], &raw, &live, &live)
         .await
         .unwrap();
     // The last external callback can outlive admission; time must be sampled
     // after it, with no callback between that sample and the final native seal.
+    let remaining = slot.check(&expires, &live, &live).unwrap();
     let blocking_view = || {
-        std::thread::sleep(Duration::from_millis(60));
+        std::thread::sleep(remaining + Duration::from_millis(1));
         true
     };
     assert!(slot.check(&expires, &live, &blocking_view).is_err());
