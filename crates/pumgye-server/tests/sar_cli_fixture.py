@@ -10,7 +10,7 @@ def main(binary):
  with tempfile.TemporaryDirectory(prefix='owned-sar-cli-') as directory:
   root=pathlib.Path(directory);os.chmod(root,0o700)
   def openssl(*args):subprocess.run(['openssl',*args],cwd=root,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
-  openssl('req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes','-days','1','-subj','/CN=owned-ca','-keyout','ca.key','-out','ca.pem','-addext','basicConstraints=critical,CA:TRUE')
+  openssl('req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes','-days','1','-subj','/CN=owned-ca','-keyout','ca.key','-out','ca.pem','-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign')
   for name,usage in [('server','serverAuth'),('client','clientAuth')]:
    openssl('req','-new','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes','-subj','/CN=owned-peer','-keyout',name+'.key','-out',name+'.csr')
    (root/(name+'.ext')).write_text('basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage='+usage+'\nsubjectAltName=DNS:sar.test\n')
@@ -40,9 +40,15 @@ def main(binary):
     # it the failure names a symptom and no reason, and the log is discarded with
     # the temporary directory. The loop still asserts the process is alive on every
     # attempt, so a server that exits is reported at once.
+    # Retry only while the port is still closed. A rejected certificate is a
+    # verdict, not a delay: retrying one for fifteen seconds reported "not ready"
+    # for a chain the client was never going to accept, which is how a CA without
+    # a key-usage extension read as a slow server for two months.
     for _ in range(300):
      try:stream=context.wrap_socket(socket.create_connection(('127.0.0.1',sar),timeout=2),server_hostname='sar.test');break
-     except (OSError,ssl.SSLError) as error:
+     except ssl.SSLError as error:
+      raise AssertionError('actual listener refused the TLS session: %r\nserver log:\n%s'%(error,(root/'process.log').read_text())) from error
+     except OSError as error:
       last=error
       assert proc.poll() is None,'actual listener process exited\n'+(root/'process.log').read_text()
       time.sleep(.05)

@@ -26,7 +26,7 @@ def main():
         root = Path(directory)
         def openssl(*argv):
             return subprocess.check_output(['openssl', *map(str, argv)], stderr=subprocess.DEVNULL)
-        openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=owned-ca','-keyout',root/'ca.key','-out',root/'ca.pem','-addext','basicConstraints=critical,CA:TRUE')
+        openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=owned-ca','-keyout',root/'ca.key','-out',root/'ca.pem','-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign')
         for name, usage in [('server','serverAuth'),('client','clientAuth')]:
             openssl('req','-new','-newkey','rsa:2048','-nodes','-subj','/CN=owned','-keyout',root/(name+'.key'),'-out',root/(name+'.csr'))
             extension=root/(name+'.ext');extension.write_text('basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage='+usage+'\nsubjectAltName=DNS:hopae.example.test,IP:127.0.0.1\n')

@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix='pumgye-remote-gateway-') as tmp:
     for name,kind in [('server','serverAuth'),('client','clientAuth')]:
         openssl('req','-new','-newkey','rsa:2048','-nodes','-keyout',str(root/(name+'.key')),'-out',str(root/(name+'.csr')),'-subj','/CN='+name)
         if not (root/'ca.pem').exists():
-            openssl('req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(root/'ca.key'),'-out',str(root/'ca.pem'),'-days','1','-subj','/CN=owned-ca','-addext','basicConstraints=critical,CA:TRUE')
+            openssl('req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(root/'ca.key'),'-out',str(root/'ca.pem'),'-days','1','-subj','/CN=owned-ca','-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign')
         ext=root/(name+'.ext');ext.write_text('basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage='+kind+'\nsubjectAltName=DNS:pumgye.example.test,IP:127.0.0.1\n')
         openssl('x509','-req','-in',str(root/(name+'.csr')),'-CA',str(root/'ca.pem'),'-CAkey',str(root/'ca.key'),'-CAcreateserial','-days','1','-extfile',str(ext),'-out',str(root/(name+'.pem')))
     context=ssl.create_default_context(cafile=str(root/'ca.pem'));context.load_cert_chain(str(root/'client.pem'),str(root/'client.key'))

@@ -68,7 +68,8 @@ with tempfile.TemporaryDirectory(prefix='pumgye-owned-pod-') as temporary:
                     '-out', str(root / (name + '.pem')))
         else:
             openssl('req', '-x509', '-key', str(root / (name + '.key')), '-in', str(root / (name + '.csr')),
-                    '-days', '1', '-out', str(root / (name + '.pem')), '-addext', 'basicConstraints=critical,CA:TRUE')
+                    '-days', '1', '-out', str(root / (name + '.pem')), '-addext', 'basicConstraints=critical,CA:TRUE',
+                    '-addext', 'keyUsage=critical,keyCertSign,cRLSign')
     certificate('ca')
     certificate('server', 'ca', 'serverAuth')
     certificate('client', 'ca', 'clientAuth')

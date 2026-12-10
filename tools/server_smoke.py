@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory(prefix='pumgye-owned-') as tmp:
         if ca:
             ext=root/(name+'.ext');ext.write_text('basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage='+kind+'\nsubjectAltName=DNS:pumgye.example.test\n')
             run('openssl','x509','-req','-in',str(csr),'-CA',str(root/(ca+'.pem')),'-CAkey',str(root/(ca+'.key')),'-CAcreateserial','-days','1','-extfile',str(ext),'-out',str(cert))
-        else:run('openssl','req','-x509','-key',str(key),'-in',str(csr),'-days','1','-out',str(cert),'-addext','basicConstraints=critical,CA:TRUE')
+        else:run('openssl','req','-x509','-key',str(key),'-in',str(csr),'-days','1','-out',str(cert),'-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign')
     certificate('ca');certificate('server','ca','serverAuth');certificate('client','ca','clientAuth');certificate('other-ca');certificate('untrusted','other-ca','clientAuth')
     def context(identity='client'):
         c=ssl.create_default_context(cafile=str(root/'ca.pem'));c.set_alpn_protocols(['ppg1'])
