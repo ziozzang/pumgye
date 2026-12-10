@@ -34,15 +34,19 @@ def main(binary):
    try:
     context=ssl.create_default_context(cafile=str(root/'ca.pem'));context.load_cert_chain(str(root/'client.pem'),str(root/'client.key'))
     # Deliberately no ALPN: ordinary verified HTTP1 TLS clients remain supported.
-    # 3 s of waiting was enough on a developer machine but not on a loaded shared
-    # runner, where the listener failed this check while the server was still
-    # binding. The loop still asserts the process is alive on every attempt, so a
-    # server that crashes is reported at once and the longer window hides nothing.
-    for _ in range(600):
+    # The server keeps running but never accepts on a shared runner, and waiting
+    # ten times longer changed nothing, so slowness is not the cause. Report what
+    # the server itself wrote instead of only that the port stayed closed: without
+    # it the failure names a symptom and no reason, and the log is discarded with
+    # the temporary directory. The loop still asserts the process is alive on every
+    # attempt, so a server that exits is reported at once.
+    for _ in range(300):
      try:stream=context.wrap_socket(socket.create_connection(('127.0.0.1',sar),timeout=2),server_hostname='sar.test');break
-     except (OSError,ssl.SSLError):
-      assert proc.poll() is None,'actual listener process exited';time.sleep(.05)
-    else:raise AssertionError('actual SAR listener not ready')
+     except (OSError,ssl.SSLError) as error:
+      last=error
+      assert proc.poll() is None,'actual listener process exited\n'+(root/'process.log').read_text()
+      time.sleep(.05)
+    else:raise AssertionError('actual SAR listener never accepted on 127.0.0.1:%d\nlast connection error: %r\nserver log:\n%s'%(sar,last,(root/'process.log').read_text()))
     stream.settimeout(3);file=stream.makefile('rb');payload=(pathlib.Path(__file__).parent/'fixtures/sar-v1-generated-shape.json').read_bytes()
     for index,allow in enumerate([True,False,True]):
      if index:
