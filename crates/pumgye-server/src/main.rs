@@ -5,6 +5,7 @@ mod kubernetes;
 mod kubernetes_api;
 mod kubernetes_authority;
 mod kubernetes_mapping;
+mod policy_publication;
 mod sar;
 mod store;
 mod transport;
@@ -271,12 +272,7 @@ impl ResourceEvaluation<'_> {
         self.aal <= 3
             && [self.service_id, self.resource, self.action, self.subject]
                 .iter()
-                .all(|v| {
-                    !v.is_empty()
-                        && v.len() <= 128
-                        && v.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
-                })
+                .all(|v| pumgye_core::policy_identifier(v))
     }
 }
 impl Authority {
@@ -512,12 +508,12 @@ async fn publish(
     headers: HeaderMap,
     axum::Extension(peer): axum::Extension<PeerIdentity>,
     Json(mut next): Json<Document>,
-) -> Result<Json<Document>, StatusCode> {
+) -> Result<Json<Document>, policy_publication::Failure> {
     if !authorized(&headers, &a.admin) {
-        return Err(StatusCode::UNAUTHORIZED);
+        return Err(StatusCode::UNAUTHORIZED.into());
     }
     if a.kubernetes_owned {
-        return Err(StatusCode::CONFLICT);
+        return Err(StatusCode::CONFLICT.into());
     }
     let mut values = headers.get_all("if-match").iter();
     let expected = values
@@ -528,13 +524,13 @@ async fn publish(
         .and_then(|v| v.parse::<u64>().ok())
         .ok_or(StatusCode::PRECONDITION_REQUIRED)?;
     if values.next().is_some() {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(StatusCode::BAD_REQUEST.into());
     }
     if next.revision != expected {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(StatusCode::BAD_REQUEST.into());
     }
     if !a.healthy.load(Ordering::Acquire) {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
+        return Err(StatusCode::SERVICE_UNAVAILABLE.into());
     }
     let permit = a
         .publications
@@ -546,17 +542,17 @@ async fn publish(
         let _permit = permit;
         let compiled = next
             .policy
-            .compile()
-            .map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
+            .compile_with_location()
+            .map_err(policy_publication::Failure::Invalid)?;
         let mut store = a.store.lock().map_err(|_| {
             a.healthy.store(false, Ordering::Release);
             StatusCode::SERVICE_UNAVAILABLE
         })?;
         if !a.healthy.load(Ordering::Acquire) {
-            return Err(StatusCode::SERVICE_UNAVAILABLE);
+            return Err(StatusCode::SERVICE_UNAVAILABLE.into());
         }
         if a.view.load().document.revision != expected {
-            return Err(StatusCode::CONFLICT);
+            return Err(StatusCode::CONFLICT.into());
         }
         next.revision = expected
             .checked_add(1)
@@ -564,13 +560,15 @@ async fn publish(
             .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
         if store.publish(expected, &next, &peer.0).is_err() {
             a.healthy.store(false, Ordering::Release);
-            return Err(StatusCode::SERVICE_UNAVAILABLE);
+            return Err(StatusCode::SERVICE_UNAVAILABLE.into());
         }
         a.view.store(Arc::new(View {
             document: next.clone(),
             compiled,
             source_lifetime: None,
         }));
+        drop(store);
+        log_policy_warnings(&next.policy);
         Ok(Json(next))
     })
     .await
@@ -617,6 +615,46 @@ fn readiness_router(a: Arc<Authority>) -> Router {
         .with_state(a)
 }
 
+fn optional_guard_services(policy: &Policy) -> impl Iterator<Item = &String> {
+    policy
+        .services
+        .iter()
+        .filter(|(_, s)| !s.require_guard)
+        .map(|(id, _)| id)
+}
+
+fn log_policy_warnings(policy: &Policy) {
+    use std::io::Write;
+    let mut log = std::io::stderr().lock();
+    for id in optional_guard_services(policy) {
+        let _ = writeln!(
+            log,
+            "WARNING service={id} require_guard=false (network enforcement evidence is not required)"
+        );
+    }
+    for (id, service) in &policy.services {
+        if service.authorization_context == pumgye_core::AuthorizationContext::KubernetesApi {
+            continue;
+        }
+        // Legacy assignments do not declare a principal kind. Include those roles
+        // as well as typed human assignments, once per service and role.
+        let assigned: std::collections::BTreeSet<_> = service
+            .human_users
+            .values()
+            .chain(service.users.values())
+            .flatten()
+            .collect();
+        for role in assigned {
+            if service.roles.get(role).is_some_and(|r| r.minimum_aal == 0) {
+                let _ = writeln!(
+                    log,
+                    "WARNING service={id} role={role} minimum_aal=0 (review the floor for human use)"
+                );
+            }
+        }
+    }
+}
+
 async fn status(State(a): State<Arc<Authority>>) -> Json<serde_json::Value> {
     let view = a.view.load();
     let remaining = a
@@ -638,6 +676,8 @@ async fn status(State(a): State<Arc<Authority>>) -> Json<serde_json::Value> {
     };
     Json(serde_json::json!({
         "version":1,"policy_revision":view.document.revision,"healthy":a.available(),
+        "guard_optional_services":optional_guard_services(&view.document.policy).collect::<Vec<_>>(),
+        "downstream_enforcement":"unknown",
         "policy_source":if a.kubernetes_owned {"kubernetes"} else {"native"},
         "source_state":source_state,
         "permit_key_configured":a.permit_signer.is_some(),
@@ -707,19 +747,6 @@ async fn decide_resource(
     if !authorized(&headers, &a.decision) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    if q.aal > 3
-        || [&q.service_id, &q.resource, &q.action, &q.subject]
-            .iter()
-            .any(|v| {
-                v.is_empty()
-                    || v.len() > 128
-                    || !v
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
-            })
-    {
-        return Err(StatusCode::BAD_REQUEST);
-    }
     let guard = match q.guard.as_str() {
         "enforced_allow" => GuardEvidence::EnforcedAllow,
         "deny" => GuardEvidence::Deny,
@@ -737,6 +764,9 @@ async fn decide_resource(
         guard,
         minimum_revision: q.minimum_revision,
     };
+    if !query.valid() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let (revision, decision) = a
         .resource_decision(&query)
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
@@ -1028,6 +1058,7 @@ async fn main() -> anyhow::Result<()> {
             .map_or(&[], |trust| trust.revision_floors()),
     )?;
     let compiled = document.policy.compile()?;
+    log_policy_warnings(&document.policy);
     let mut epoch = [0u8; 32];
     getrandom::fill(&mut epoch).map_err(|_| anyhow::anyhow!("authority epoch unavailable"))?;
     let authority_epoch =
@@ -1206,7 +1237,7 @@ async fn main() -> anyhow::Result<()> {
                 }
             }),
         )
-        .route("/v1/policy", get(read).put(publish))
+        .route("/v1/policy", get(read).put(policy_publication::http))
         .route("/v1/status", get(status))
         .route("/v1/audit", get(audit_records))
         .route("/v1/resource/decision", resource_route())
@@ -1709,6 +1740,49 @@ mod tests {
         h
     }
     #[tokio::test]
+    async fn publication_reports_field_line_without_disclosing_policy_values() {
+        use tower::ServiceExt;
+        let root = tempfile::tempdir().unwrap();
+        let owner = authority(root.path());
+        let router = Router::new()
+            .route("/v1/policy", axum::routing::put(policy_publication::http))
+            .layer(axum::Extension(PeerIdentity("local".into())))
+            .with_state(owner.clone());
+        let mut doc: serde_json::Value =
+            serde_json::from_str(include_str!("../../../examples/resource-catalog.json")).unwrap();
+        doc["revision"] = 1.into();
+        doc["policy"]["services"]["orders"]["roles"]["reader"]["permissions"][0] =
+            "private-right".into();
+        let body = serde_json::to_string_pretty(&doc).unwrap();
+        let line = body
+            .lines()
+            .position(|s| s.contains("private-right"))
+            .unwrap()
+            + 1;
+        let request = axum::http::Request::builder()
+            .method("PUT")
+            .uri("/v1/policy")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {}", owner.admin))
+            .header("if-match", "\"1\"")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bytes = axum::body::to_bytes(response.into_body(), 2048)
+            .await
+            .unwrap();
+        let issue: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            issue["field"],
+            "/policy/services/orders/roles/reader/permissions/0"
+        );
+        assert_eq!(issue["line"], line);
+        assert!(issue["error"].as_str().unwrap().contains("unknown right"));
+        assert!(!String::from_utf8_lossy(&bytes).contains("private-right"));
+        assert_eq!(owner.view.load().document.revision, 1);
+    }
+    #[tokio::test]
     async fn persistence_failure_fences_old_view() {
         let root = tempfile::tempdir().unwrap();
         let a = authority(root.path());
@@ -1722,7 +1796,9 @@ mod tests {
                 Json(doc)
             )
             .await,
-            Err(StatusCode::SERVICE_UNAVAILABLE)
+            Err(policy_publication::Failure::Status(
+                StatusCode::SERVICE_UNAVAILABLE
+            ))
         ));
         assert!(!a.healthy.load(Ordering::Acquire));
         assert_eq!(a.view.load().document.revision, 1);

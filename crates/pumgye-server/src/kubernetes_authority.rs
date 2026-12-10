@@ -81,6 +81,9 @@ fn install_inner(
         a.healthy.store(false, Ordering::Release);
         anyhow::bail!("source persistence unavailable");
     }
+    if changed {
+        crate::log_policy_warnings(&document.policy);
+    }
     // Even a slow durable commit cannot turn an expired observation into a live grant.
     a.view.store(Arc::new(View {
         document,
@@ -453,7 +456,9 @@ mod tests {
                 crate::Json(a.view.load().document.clone())
             )
             .await,
-            Err(crate::StatusCode::CONFLICT)
+            Err(crate::policy_publication::Failure::Status(
+                crate::StatusCode::CONFLICT
+            ))
         ));
         // Lease renewal alone creates no revision or durable audit churn.
         assert_eq!(a.view.load().document.revision, 1);

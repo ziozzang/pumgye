@@ -37,7 +37,7 @@ this API does not authenticate an end-user's self-reported subject or guard resu
 
 `hangang.pumgye.v1.Authorization/Decide` invokes the same in-memory Authority evaluator.
 Request IDs, minimum revision, IP bytes (4/16), assurance (0–3), guard evidence and
-bounded nonempty identifiers preserve native semantics. Unspecified guard evidence
+identifiers follow the native limits. The subject must match `[A-Za-z0-9_.:-]{1,128}`. Unspecified guard evidence
 is rejected. Replies explicitly distinguish allow, deny and unavailable; unspecified
 verdicts must never grant access. `native_reason` matches PPG1. `cache_ttl_ms` is zero;
 clients must not cache the decision or treat transport errors as permission.
@@ -71,8 +71,8 @@ these checks. Existing native transport remains available without enabling gRPC.
 
 The same mandatory-mTLS listener registers `ResourceAuthorization/Decide`
 separately from legacy `Authorization/Decide`. Input contains correlation,
-minimum owner revision, verified IP/AAL/guard evidence, resource/action and
-subject; there is no service/permission/class override. IP must contain exactly
+minimum owner revision, verified IP/AAL/guard evidence, resource/action, subject and
+the required `service_id` from trusted gateway context. The catalog supplies permission and class. IP must contain exactly
 4 or 16 bytes, assurance 0..3 and scope identifiers are bounded. Only the
 authenticated decision role may call either service; both share global admission.
 

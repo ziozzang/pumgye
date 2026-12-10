@@ -1,4 +1,17 @@
 //! Deterministic authorization. Callers must authenticate identity and network evidence.
+mod policy_error;
+pub use policy_error::PolicyError;
+// Construct diagnostics only on a failed check.
+macro_rules! issue {
+    ($reason:literal $(, $part:expr)* $(,)?) => {
+        PolicyError { reason: $reason, path: vec![$($part.to_string()),*] }
+    };
+}
+macro_rules! check {
+    ($condition:expr, $reason:literal $(, $part:expr)* $(,)?) => {
+        if !$condition { return Err(issue!($reason $(, $part)*)); }
+    };
+}
 pub mod kubernetes_authorization;
 use anyhow::{Result, ensure};
 use guard_core::prefix::PrefixTrie;
@@ -70,7 +83,7 @@ impl<'a> KubernetesApiSubject<'a> {
     }
 }
 fn kubernetes_api_subject(subject: &str) -> bool {
-    name(subject)
+    policy_identifier(subject)
         && subject
             .strip_prefix("k8sapi:")
             .is_some_and(|suffix| !suffix.is_empty())
@@ -195,35 +208,38 @@ pub fn workload_subject(s: &str) -> bool {
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     })
 }
-fn name(s: &str) -> bool {
+/// Identifier accepted in native policies and for legacy decision subjects.
+pub fn policy_identifier(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
 }
-fn vocabulary(values: &[String]) -> Result<HashMap<String, u64>> {
-    ensure!(
+const MAX_POLICY_AAL: u8 = 2;
+fn vocabulary(values: &[String]) -> Result<HashMap<String, u64>, PolicyError> {
+    check!(
         !values.is_empty() && values.len() <= 64,
         "vocabulary must contain 1..64 entries"
     );
     let mut result = HashMap::new();
     for (i, v) in values.iter().enumerate() {
-        ensure!(
-            name(v) && result.insert(v.clone(), 1u64 << i).is_none(),
-            "invalid or duplicate vocabulary"
+        check!(
+            policy_identifier(v) && result.insert(v.clone(), 1u64 << i).is_none(),
+            "invalid or duplicate vocabulary",
+            i
         );
     }
     Ok(result)
 }
-fn mask(values: &[String], vocabulary: &HashMap<String, u64>) -> Result<u64> {
-    ensure!(values.len() <= 64, "too many rights");
+fn mask(values: &[String], vocabulary: &HashMap<String, u64>) -> Result<u64, PolicyError> {
+    check!(values.len() <= 64, "too many rights");
     let mut seen = BTreeSet::new();
     let mut result = 0;
-    for value in values {
-        ensure!(seen.insert(value), "duplicate right");
+    for (i, value) in values.iter().enumerate() {
+        check!(seen.insert(value), "duplicate right", i);
         result |= *vocabulary
             .get(value)
-            .ok_or_else(|| anyhow::anyhow!("unknown right"))?;
+            .ok_or_else(|| issue!("unknown right", i))?;
     }
     Ok(result)
 }
@@ -234,107 +250,155 @@ fn resolve_role(
     classes: &HashMap<String, u64>,
     visiting: &mut BTreeSet<String>,
     done: &mut HashMap<String, Rights>,
-) -> Result<Rights> {
+) -> Result<Rights, PolicyError> {
     if id == "guest" {
         return Ok(Rights::default());
     }
     if let Some(rights) = done.get(id) {
         return Ok(*rights);
     }
-    ensure!(visiting.insert(id.to_owned()), "role inheritance cycle");
+    check!(visiting.insert(id.to_owned()), "role inheritance cycle");
     let role = service
         .roles
         .get(id)
-        .ok_or_else(|| anyhow::anyhow!("unknown role"))?;
-    ensure!(
-        role.inherits.len() <= 8 && role.minimum_aal <= 3,
-        "invalid inheritance or assurance"
+        .ok_or_else(|| issue!("unknown role"))?;
+    check!(role.inherits.len() <= 8, "too many parents", id, "inherits");
+    check!(
+        role.minimum_aal <= MAX_POLICY_AAL,
+        "minimum_aal must be 0, 1 or 2",
+        id,
+        "minimum_aal"
     );
     let mut rights = Rights {
-        permissions: mask(&role.permissions, permissions)?,
-        classes: mask(&role.information_classes, classes)?,
+        permissions: mask(&role.permissions, permissions)
+            .map_err(|e| e.under(&[id, "permissions"]))?,
+        classes: mask(&role.information_classes, classes)
+            .map_err(|e| e.under(&[id, "information_classes"]))?,
         aal: role.minimum_aal,
     };
     let mut parents = BTreeSet::new();
-    for parent in &role.inherits {
-        ensure!(parents.insert(parent), "duplicate parent");
-        rights = rights.union(resolve_role(
-            parent,
-            service,
-            permissions,
-            classes,
-            visiting,
-            done,
-        )?);
+    for (i, parent) in role.inherits.iter().enumerate() {
+        check!(
+            parents.insert(parent),
+            "duplicate parent",
+            id,
+            "inherits",
+            i
+        );
+        let inherited = resolve_role(parent, service, permissions, classes, visiting, done)
+            .map_err(|error| {
+                if error.path.is_empty() {
+                    error.under(&[id, "inherits", &i.to_string()])
+                } else {
+                    error
+                }
+            })?;
+        rights = rights.union(inherited);
     }
     visiting.remove(id);
     done.insert(id.to_owned(), rights);
     Ok(rights)
 }
-fn assignment(ids: &[String], roles: &HashMap<String, Rights>) -> Result<Rights> {
-    ensure!(
+fn assignment(ids: &[String], roles: &HashMap<String, Rights>) -> Result<Rights, PolicyError> {
+    check!(
         !ids.is_empty() && ids.len() <= 8,
         "assignment must contain 1..8 roles"
     );
-    ensure!(
+    check!(
         !ids.iter().any(|id| id == "guest") || ids.len() == 1,
         "guest cannot be combined with roles"
     );
     let mut seen = BTreeSet::new();
     let mut rights = Rights::default();
-    for id in ids {
-        ensure!(seen.insert(id), "duplicate assigned role");
+    for (i, id) in ids.iter().enumerate() {
+        check!(seen.insert(id), "duplicate assigned role", i);
         rights = rights.union(
             *roles
                 .get(id)
-                .ok_or_else(|| anyhow::anyhow!("unknown assigned role"))?,
+                .ok_or_else(|| issue!("unknown assigned role", i))?,
         );
     }
     Ok(rights)
 }
 impl Policy {
     pub fn compile(&self) -> Result<CompiledPolicy> {
-        ensure!(
-            self.version == 1 && self.services.len() <= 128,
-            "invalid version or service count"
-        );
-        let classes = vocabulary(&self.information_classes)?;
+        Ok(self.compile_with_location()?)
+    }
+
+    /// Compile the policy, identifying the first rejected field for an administrator.
+    pub fn compile_with_location(&self) -> Result<CompiledPolicy, PolicyError> {
+        check!(self.version == 1, "unsupported policy version", "version");
+        check!(self.services.len() <= 128, "too many services", "services");
+        let classes =
+            vocabulary(&self.information_classes).map_err(|e| e.under(&["information_classes"]))?;
         let mut services = HashMap::new();
         let mut total_users = 0usize;
         let mut total_networks = 0usize;
         for (id, service) in &self.services {
-            ensure!(
-                name(id) && service.roles.len() <= 64,
-                "invalid service or role count"
+            check!(
+                policy_identifier(id),
+                "invalid service name",
+                "services",
+                id
+            );
+            check!(
+                service.roles.len() <= 64,
+                "too many roles",
+                "services",
+                id,
+                "roles"
             );
             if service.authorization_context == AuthorizationContext::KubernetesApi {
-                ensure!(
+                check!(
                     !service.require_guard
                         && service.networks.is_empty()
                         && service.workload_users.is_empty()
                         && service.human_users.is_empty(),
-                    "Kubernetes API context forbids network/guard requirements and typed assignments"
+                    "Kubernetes API context forbids network/guard requirements and typed assignments",
+                    "services",
+                    id,
+                    "authorization_context"
                 );
-                ensure!(
+                check!(
                     service
                         .users
                         .keys()
                         .all(|subject| kubernetes_api_subject(subject)),
-                    "Kubernetes API context requires namespaced API subjects"
+                    "Kubernetes API context requires namespaced API subjects",
+                    "services",
+                    id,
+                    "users"
                 );
             }
             total_users +=
                 service.users.len() + service.workload_users.len() + service.human_users.len();
             total_networks += service.networks.len();
-            ensure!(
+            check!(
                 total_users <= 65536 && total_networks <= 65536,
-                "policy assignment limit"
+                "policy assignment limit",
+                "services",
+                id
             );
-            let permissions = vocabulary(&service.permissions)?;
-            ensure!(!service.roles.contains_key("guest"), "guest is reserved");
+            let permissions = vocabulary(&service.permissions)
+                .map_err(|e| e.under(&["services", id, "permissions"]))?;
+            check!(
+                !service.roles.contains_key("guest"),
+                "guest is reserved",
+                "services",
+                id,
+                "roles",
+                "guest"
+            );
             let mut roles = HashMap::from([("guest".to_owned(), Rights::default())]);
             for role in service.roles.keys() {
-                ensure!(name(role), "invalid role name");
+                check!(
+                    policy_identifier(role),
+                    "invalid role name",
+                    "services",
+                    id,
+                    "roles",
+                    role
+                );
                 resolve_role(
                     role,
                     service,
@@ -342,29 +406,72 @@ impl Policy {
                     &classes,
                     &mut BTreeSet::new(),
                     &mut roles,
-                )?;
+                )
+                .map_err(|e| e.under(&["services", id, "roles"]))?;
             }
             let mut users = HashMap::new();
             for (subject, ids) in &service.users {
-                ensure!(name(subject), "invalid subject");
-                users.insert(subject.clone(), assignment(ids, &roles)?);
+                check!(
+                    policy_identifier(subject),
+                    "invalid subject",
+                    "services",
+                    id,
+                    "users",
+                    subject
+                );
+                users.insert(
+                    subject.clone(),
+                    assignment(ids, &roles)
+                        .map_err(|e| e.under(&["services", id, "users", subject]))?,
+                );
             }
             let mut workload_users = HashMap::new();
             for (subject, ids) in &service.workload_users {
-                ensure!(workload_subject(subject), "invalid workload subject");
-                workload_users.insert(subject.clone(), assignment(ids, &roles)?);
+                check!(
+                    workload_subject(subject),
+                    "invalid workload subject",
+                    "services",
+                    id,
+                    "workload_users",
+                    subject
+                );
+                workload_users.insert(
+                    subject.clone(),
+                    assignment(ids, &roles)
+                        .map_err(|e| e.under(&["services", id, "workload_users", subject]))?,
+                );
             }
             let mut human_users = HashMap::new();
             for (subject, ids) in &service.human_users {
-                HumanSubject::parse(subject)?;
-                human_users.insert(subject.clone(), assignment(ids, &roles)?);
+                check!(
+                    HumanSubject::parse(subject).is_ok(),
+                    "invalid Human subject",
+                    "services",
+                    id,
+                    "human_users",
+                    subject
+                );
+                human_users.insert(
+                    subject.clone(),
+                    assignment(ids, &roles)
+                        .map_err(|e| e.under(&["services", id, "human_users", subject]))?,
+                );
             }
             let mut networks = PrefixTrie::default();
             let mut hosts = HashMap::new();
-            for network in &service.networks {
+            for (i, network) in service.networks.iter().enumerate() {
                 let cidr = network.cidr.trunc();
-                ensure!(cidr == network.cidr, "network has host bits");
-                let rights = assignment(&network.roles, &roles)?;
+                check!(
+                    cidr == network.cidr,
+                    "network has host bits",
+                    "services",
+                    id,
+                    "networks",
+                    i,
+                    "cidr"
+                );
+                let rights = assignment(&network.roles, &roles)
+                    .map_err(|e| e.under(&["services", id, "networks", &i.to_string(), "roles"]))?;
                 let exact = matches!(cidr, IpNet::V4(n) if n.prefix_len() == 32)
                     || matches!(cidr, IpNet::V6(n) if n.prefix_len() == 128);
                 let previous = if exact {
@@ -372,7 +479,15 @@ impl Policy {
                 } else {
                     networks.insert(cidr, rights)
                 };
-                ensure!(previous.is_none(), "duplicate network");
+                check!(
+                    previous.is_none(),
+                    "duplicate network",
+                    "services",
+                    id,
+                    "networks",
+                    i,
+                    "cidr"
+                );
             }
             services.insert(
                 id.clone(),
@@ -388,34 +503,74 @@ impl Policy {
                 },
             );
         }
-        ensure!(self.resources.len() <= 65536, "resource catalog capacity");
+        check!(
+            self.resources.len() <= 65536,
+            "resource catalog capacity",
+            "resources"
+        );
         let mut resources = HashMap::new();
         let mut total_actions = 0usize;
         for (id, resource) in &self.resources {
-            ensure!(
-                name(id)
-                    && resource.minimum_aal <= 3
-                    && !resource.actions.is_empty()
-                    && resource.actions.len() <= 64,
-                "invalid resource metadata"
+            check!(
+                policy_identifier(id),
+                "invalid resource name",
+                "resources",
+                id
+            );
+            check!(
+                resource.minimum_aal <= MAX_POLICY_AAL,
+                "minimum_aal must be 0, 1 or 2",
+                "resources",
+                id,
+                "minimum_aal"
+            );
+            check!(
+                !resource.actions.is_empty() && resource.actions.len() <= 64,
+                "expected 1..64 actions",
+                "resources",
+                id,
+                "actions"
             );
             total_actions += resource.actions.len();
-            ensure!(total_actions <= 65536, "resource action capacity");
+            check!(
+                total_actions <= 65536,
+                "resource action capacity",
+                "resources",
+                id,
+                "actions"
+            );
             let service = services
                 .get(&resource.service)
-                .ok_or_else(|| anyhow::anyhow!("unknown resource service"))?;
-            let class = *classes
-                .get(&resource.information_class)
-                .ok_or_else(|| anyhow::anyhow!("unknown resource class"))?;
+                .ok_or_else(|| issue!("unknown resource service", "resources", id, "service"))?;
+            let class = *classes.get(&resource.information_class).ok_or_else(|| {
+                issue!(
+                    "unknown resource class",
+                    "resources",
+                    id,
+                    "information_class"
+                )
+            })?;
             let mut actions = HashMap::new();
             for (action, permission) in &resource.actions {
-                ensure!(name(action), "invalid resource action");
+                check!(
+                    policy_identifier(action),
+                    "invalid resource action",
+                    "resources",
+                    id,
+                    "actions",
+                    action
+                );
                 actions.insert(
                     action.clone(),
-                    *service
-                        .permissions
-                        .get(permission)
-                        .ok_or_else(|| anyhow::anyhow!("unknown resource permission"))?,
+                    *service.permissions.get(permission).ok_or_else(|| {
+                        issue!(
+                            "unknown resource permission",
+                            "resources",
+                            id,
+                            "actions",
+                            action
+                        )
+                    })?,
                 );
             }
             resources.insert(
@@ -434,7 +589,9 @@ impl Policy {
             kubernetes_authorization: Default::default(),
         };
         if let Some(mapping) = &self.kubernetes_authorization {
-            compiled.kubernetes_authorization = mapping.compile(&compiled)?;
+            compiled.kubernetes_authorization = mapping
+                .compile(&compiled)
+                .map_err(|e| e.under(&["kubernetes_authorization"]))?;
         }
         Ok(compiled)
     }

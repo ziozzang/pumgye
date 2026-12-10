@@ -30,6 +30,12 @@ with tempfile.TemporaryDirectory(prefix='pumgye-owned-') as tmp:
         c=context();c.set_alpn_protocols(['http/1.1']);return c
     admin=secrets.token_urlsafe(32);decision=secrets.token_urlsafe(32);env=dict(os.environ,PUMGYE_ADMIN_TOKEN=admin,PUMGYE_DECISION_TOKEN=decision)
     policy={'version':1,'information_classes':['public','internal'],'services':{'orders':{'permissions':['read'],'require_guard':True,'roles':{'reader':{'permissions':['read'],'information_classes':['public'],'minimum_aal':1}},'users':{'fixture':['reader']},'networks':[{'cidr':'192.0.2.0/24','roles':['reader']}]}}}
+    optional = copy.deepcopy(policy['services']['orders'])
+    optional['require_guard'] = False
+    del optional['roles']['reader']['minimum_aal']
+    optional['roles']['human-reader'] = copy.deepcopy(optional['roles']['reader'])
+    optional['human_users'] = {'human1:' + 'a' * 64: ['human-reader']}
+    policy['services']['preview'] = optional
     assert 0<=args.benchmark_cardinality<=4096 and (not args.benchmark_cardinality or args.benchmark_batch==1)
     for i in range(args.benchmark_cardinality):
         policy['services']['orders']['users']['fixture-'+str(i)]=['reader']
@@ -119,7 +125,18 @@ with tempfile.TemporaryDirectory(prefix='pumgye-owned-') as tmp:
         assert api('GET','/v1/audit')[0]==401
         assert api('GET','/v1/policy',token=decision)[0]==401
         status,doc=api('GET','/v1/policy',token=admin);assert status==200 and doc['revision']==1
+        state = api('GET', '/v1/status', token=admin)[1]
+        startup = (root/'server.log').read_text()
+        checks = {
+            "guard warning": "WARNING service=preview require_guard=false" in startup,
+            "role warning": "WARNING service=preview role=reader minimum_aal=0" in startup,
+            "human-only role warning": "WARNING service=preview role=human-reader minimum_aal=0" in startup,
+            "guard status": state.get('guard_optional_services') == ['preview'],
+            "enforcement status": state.get('downstream_enforcement') == 'unknown',
+        }
+        assert all(checks.values()), checks
         probe={'service_id':'orders','subject':'fixture','ip':'192.0.2.8','permission':'read','information_class':'public','aal':1,'guard':'enforced_allow'}
+        assert api('POST', '/v1/decision', dict(probe, subject='two words'), decision)[0] == 400
         assert api('POST','/v1/decision',probe,admin)[0]==401
         status,result=api('POST','/v1/decision',probe,decision);assert status==200 and result['allow'] and result['revision']==1 and result['ttl_ms']==0
         assert api('POST','/v1/decision',dict(probe,minimum_revision=2),decision)[0]==503
@@ -148,10 +165,23 @@ with tempfile.TemporaryDirectory(prefix='pumgye-owned-') as tmp:
             s.sendall(b''.join(frame(i) for i in range(100)));assert all(reply(s,i)==(0,1) for i in range(100))
             s.sendall(frame(100,'unassigned')+frame(101,guard=2)+frame(102,minimum=2));assert reply(s,100)==(2,1) and reply(s,101)==(8,1) and reply(s,102)==(255,1)
             assert api('PUT','/v1/policy',doc,admin)[0]==428
-            invalid=copy.deepcopy(doc);invalid['policy']['services']['orders']['roles']['reader']['inherits']=['missing'];assert api('PUT','/v1/policy',invalid,admin,1)[0]==422
+            invalid = copy.deepcopy(doc)
+            invalid['policy']['services']['orders']['roles']['reader']['inherits'] = ['missing']
+            code, issue = api('PUT', '/v1/policy', invalid, admin, 1)
+            assert code == 422 and issue == {
+                'error': 'unknown role', 'field': '/policy/services/orders/roles/reader/inherits/0', 'line': 1,
+            }
+            invalid = copy.deepcopy(doc)
+            invalid['policy']['services']['orders']['users']['private-subject'] = ['private-role']
+            code, issue = api('PUT', '/v1/policy', invalid, admin, 1)
+            assert code == 422 and issue == {
+                'error': 'unknown assigned role', 'field': '/policy/services/orders/users/*/0', 'line': 1,
+            }
             changed=copy.deepcopy(doc);changed['policy']['services']['orders']['users']={}
+            changed['policy']['services']['preview']['require_guard'] = True
             assert api('PUT','/v1/policy',changed,decision,1)[0]==401
             status,new=api('PUT','/v1/policy',changed,admin,1);assert status==200 and new['revision']==2
+            assert api('GET','/v1/status',token=admin)[1]['guard_optional_services'] == []
             assert api('PUT','/v1/policy',doc,admin,1)[0]==409
             s.sendall(frame(103));assert reply(s,103)==(2,2)
             if grpc_stub:

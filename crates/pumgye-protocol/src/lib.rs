@@ -21,6 +21,10 @@ pub struct Query<'a> {
 impl<'a> Query<'a> {
     pub fn encode(&self, output: &mut [u8; MAX_QUERY]) -> Result<usize> {
         ensure!(self.aal <= 3, "invalid assurance");
+        ensure!(
+            pumgye_core::policy_identifier(self.subject),
+            "invalid subject"
+        );
         output.fill(0);
         output[0] = 1;
         output[1] = if self.ip.is_ipv4() { 4 } else { 6 };
@@ -97,6 +101,7 @@ impl<'a> Query<'a> {
         };
         let (service_id, subject, permission, information_class) =
             (identifier()?, identifier()?, identifier()?, identifier()?);
+        ensure!(pumgye_core::policy_identifier(subject), "invalid subject");
         ensure!(cursor == input.len(), "query has trailing bytes");
         Ok(Self {
             request_id: u64::from_be_bytes(input[4..12].try_into()?),
@@ -184,6 +189,18 @@ mod tests {
         };
         let mut frame = [0; MAX_QUERY];
         let len = q.encode(&mut frame).unwrap();
+        let mut invalid = frame;
+        let subject_offset = 36 + 1 + q.service_id.len() + 1;
+        invalid[subject_offset] = b' ';
+        assert!(Query::decode(&invalid[..len]).is_err());
+        assert!(
+            Query {
+                subject: "two words",
+                ..q
+            }
+            .encode(&mut invalid)
+            .is_err()
+        );
         let decoded = Query::decode(&frame[..len]).unwrap();
         assert_eq!(decoded.request_id, 42);
         assert_eq!(decoded.ip, q.ip);

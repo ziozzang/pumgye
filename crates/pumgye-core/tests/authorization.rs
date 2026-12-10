@@ -258,7 +258,7 @@ fn highest_right_bit_and_ipv6_specific_guest_override_survive_compilation() {
             permissions: vec!["action63".into()],
             information_classes: vec!["class63".into()],
             inherits: vec![],
-            minimum_aal: 3,
+            minimum_aal: 2,
         },
     );
     service.users = [("u_writer".into(), vec!["top".into()])].into();
@@ -301,7 +301,7 @@ fn highest_right_bit_and_ipv6_specific_guest_override_survive_compilation() {
         D::ClassDenied
     );
     assert_eq!(
-        evaluate("2001:db8:2::1", "action63", "class63", 2, G::EnforcedAllow),
+        evaluate("2001:db8:2::1", "action63", "class63", 1, G::EnforcedAllow),
         D::AssuranceDenied
     );
     assert_eq!(
@@ -471,9 +471,18 @@ fn native_catalog_owns_class_action_mapping_and_resource_assurance() {
                 ("update".into(), "write".into()),
             ]
             .into(),
-            minimum_aal: 3,
+            minimum_aal: 2,
         },
     );
+    // Isolate the resource floor from the role floor.
+    policy
+        .services
+        .get_mut("orders")
+        .unwrap()
+        .roles
+        .get_mut("writer")
+        .unwrap()
+        .minimum_aal = 1;
     let compiled = policy.compile().unwrap();
     let ip = "192.0.2.1".parse().unwrap();
     assert_eq!(
@@ -481,7 +490,7 @@ fn native_catalog_owns_class_action_mapping_and_resource_assurance() {
         R::Decided(D::Allow)
     );
     assert_eq!(
-        compiled.evaluate_resource("db:orders", "select", "u_writer", ip, 2, G::EnforcedAllow),
+        compiled.evaluate_resource("db:orders", "select", "u_writer", ip, 1, G::EnforcedAllow),
         R::Decided(D::AssuranceDenied)
     );
     assert_eq!(
@@ -642,4 +651,26 @@ fn scoped_resource_refuses_cross_service_rights_and_catalog_reassignment() {
         ),
         R::UnknownResource
     );
+}
+
+#[test]
+fn role_floor_must_be_issued_by_hopae() {
+    let mut doc = policy();
+    doc.services
+        .get_mut("orders")
+        .unwrap()
+        .roles
+        .get_mut("reader")
+        .unwrap()
+        .minimum_aal = 3;
+    assert!(doc.compile().is_err());
+}
+
+#[test]
+fn catalog_floor_must_be_issued_by_hopae() {
+    let example: serde_json::Value =
+        serde_json::from_str(include_str!("../../../examples/resource-catalog.json")).unwrap();
+    let mut doc: Policy = serde_json::from_value(example["policy"].clone()).unwrap();
+    doc.resources.get_mut("db:orders").unwrap().minimum_aal = 3;
+    assert!(doc.compile().is_err());
 }

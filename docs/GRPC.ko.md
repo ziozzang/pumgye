@@ -32,7 +32,7 @@
 
 `hangang.pumgye.v1.Authorization/Decide`는 동일한 메모리 Authority를 호출합니다.
 request ID·최소 revision·4/16바이트 IP·AAL 0–3·guard와 제한된 비어 있지 않은
-식별자의 네이티브 의미를 유지합니다. 미지정 guard는 거부합니다. allow·deny·
+식별자를 받습니다. 주체는 `[A-Za-z0-9_.:-]{1,128}`을 만족해야 합니다. 미지정 guard는 거부합니다. allow·deny·
 unavailable를 구별하고 미지정 verdict를 권한으로 취급하지 않습니다. native_reason은
 PPG1과 같으며 cache_ttl_ms는 0입니다. 판단을 캐시하거나 전송 오류를 허용으로
 취급하지 않습니다.
@@ -64,8 +64,8 @@ gRPC를 활성화하지 않아도 기존 네이티브 전송을 사용할 수 �
 
 같은 필수 mTLS 리스너에 기존 `Authorization/Decide`와 별도로
 `ResourceAuthorization/Decide`를 등록합니다. 입력은 요청 ID·최소 소유자
-리비전·검증된 IP/AAL/수문장 근거·자원/행위·신원이며 서비스/권한/등급을
-덮어쓰는 필드는 없습니다. IP는 정확히 4/16 bytes·인증 수준은 0..3·범위
+리비전·검증된 IP/AAL/수문장 근거·자원/행위·신원과 신뢰한 게이트웨이가 전달하는 필수 `service_id`입니다.
+권한과 등급은 카탈로그에서 조회합니다. IP는 정확히 4/16 bytes·인증 수준은 0..3·범위
 식별자는 제한되며 양 서비스는 decision 역할 인증·전체 처리 용량을 공유합니다.
 
 자원 RPC·HTTP는 동일한 네이티브 불변 소유자 판정/신선도 경계를 사용합니다.

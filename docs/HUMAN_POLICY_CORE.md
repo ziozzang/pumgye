@@ -11,8 +11,7 @@ to this pure method is not a trusted capability. Malformed/unknown Human subject
 are Guest, other AALs AssuranceDenied, wrong service/API context UnknownService.
 Same resource/action/class and network/Guard intersection remain mandatory. Each
 user's assigned roles supplies their assurance floor, combined with network and
-resource floors; no new global floor is introduced. Existing requiredAAL3 remains
-unsatisfiable by this initial Human path. All three maps share65536assignment cap.
+resource floors; no new global floor is introduced. Policy compilation rejects role or resource floors above AAL2. All three maps share65536assignment cap.
 
 KubernetesApi services cannot contain Human or Workload assignments. Kubernetes
 source mapping templates reject preexisting Human grants for both mapping versions;
