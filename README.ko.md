@@ -60,8 +60,14 @@ Hangang/호패/수문장 HTTP 처리량이나 복제본 검증을 의미하지 �
 인증서 감사 신원과 메모리 권한 판정은 품계가 소유합니다. OS 종료 신호의
 새 드레인 처리나 감독 실행 리스너 인계까지 구현했다는 의미는 아닙니다.
 
-Linux 릴리즈 준비 기본은 정적 amd64 musl입니다. tools/prepare_release.py에
---output·--signer·--seed를 지정하면 바이너리·문서 아카이브·고정 공개키·서명
+Linux 릴리스 준비의 기본 대상은 정적 amd64 musl입니다. 다음 명령으로 배포 파일을 준비합니다.
+
+```sh
+python3 tools/prepare_release.py --output /secure/dist --signer /secure/offline-signer \
+  --seed /secure/private-seed
+```
+
+이 명령은 바이너리·문서 아카이브·고정 공개키·서명
 manifest·체크섬을 준비합니다. 비공개 seed는 저장소 밖에 보존합니다. ELF·버전·
 서명 신원을 검사하고 OpenSSL로 실제 Ed25519 서명을 독립 검증하며 payload를
 정확한 자산에 묶습니다. 릴리즈 키는 다른 한강 월드 원천과 독립적입니다.
@@ -97,7 +103,7 @@ digest·두 번째 서비스 재시작을 통과했습니다. 비공개 복구 �
 [원시 측정](docs/current-static-performance.json)은 전체 요청 체인과 순수 코어를
 구분합니다. 현재 서명 정적 릴리즈로 동시 요청 16개·10초씩 3회 측정한 결과
 초당 검증 HTTPS 요청 1.14만–1.19만 건, 실패 0건, p99 1.90–2.06 ms였습니다.
-실제 한강·호패·수문장·품계 native mTLS와 검증하는 Go origin을 포함합니다.
+실제 한강·호패·수문장·품계 native mTLS와 검증하는 Go origin을 포함합니다. 각 작업자는 응답을 받은 후 다음 요청을 보냈습니다.
 
 `cargo run --release -p pumgye-core --example decision_benchmark -- 1000000`은
 사용자 65,536개·IPv4 /32 대역 65,536개의 준비된 정책을 측정합니다. 단일 스레드
@@ -148,7 +154,7 @@ digest·두 번째 서비스 재시작을 통과했습니다. 비공개 복구 �
 
 빈 카탈로그는 직렬화에서 생략해 기존 정책 형식을 유지합니다. 데이터가 있으면
 소비자 타입도 갱신해야 하며 기존 엄격한 소비자는 모르는 필드를 거부합니다.
-기존 서비스 단위 API는 의미를 유지하며 자원 등급을 자동 적용하지 않습니다.
+기존 서비스 단위 API는 자원 정보등급과 자원별 `minimum_aal`을 조회하지 않습니다.
 자원 RPC·관리 UI·카탈로그 기반 permit 서명·DBMS 어댑터·운영 검증은 아직
 남아 있습니다. 이 예제로 PostgreSQL 접근 hook이 활성화되는 것은 아닙니다.
 

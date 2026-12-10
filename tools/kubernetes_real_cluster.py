@@ -74,7 +74,7 @@ try:
   admin=secrets.token_hex(24);decision=secrets.token_hex(24);env.update(PUMGYE_ADMIN_TOKEN=admin,PUMGYE_DECISION_TOKEN=decision)
   initial=root/'initial.json';initial.write_text(json.dumps({'revision':0,'policy':mapping['template']}))
   def openssl(*args):subprocess.run(['openssl',*args],check=True,capture_output=True)
-  openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=fixture-rpc-ca','-keyout',str(root/'rpc-ca.key'),'-out',str(root/'rpc-ca.pem'),'-addext','basicConstraints=critical,CA:TRUE')
+  openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=fixture-rpc-ca','-keyout',str(root/'rpc-ca.key'),'-out',str(root/'rpc-ca.pem'),'-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign')
   for identity,usage in [('rpc-server','serverAuth'),('rpc-client','clientAuth')]:
    openssl('req','-new','-newkey','rsa:2048','-nodes','-subj','/CN='+identity,'-keyout',str(root/(identity+'.key')),'-out',str(root/(identity+'.csr')))
    (root/(identity+'.ext')).write_text('basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage='+usage+'\nsubjectAltName=IP:127.0.0.1\n')

@@ -49,7 +49,7 @@ fn assurance_is_per_user_and_not_a_global_floor() {
     assert_eq!(eval(&p, H, 1), R::Decided(D::AssuranceDenied));
     assert_eq!(eval(&p, H, 2), R::Decided(D::Allow));
     p.resources.get_mut("orders:public").unwrap().minimum_aal = 3;
-    assert_eq!(eval(&p, H, 2), R::Decided(D::AssuranceDenied));
+    assert!(p.compile().is_err());
 }
 #[test]
 fn map_isolation_and_new_publication_withdrawal() {

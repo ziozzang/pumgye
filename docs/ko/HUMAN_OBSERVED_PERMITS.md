@@ -8,7 +8,7 @@
 
 PEP는 공개 SDK의 실제 본문 기반 H1 v2 preparation으로 최종 요청을 결합합니다. Pum은 context/proof/digest/route reference를 받고 실제 Hop ObserveTime을 고정 peer SDK로 독립 호출합니다. opaque Observation만 private Human 증거를 만듭니다. DTO의 subject/AAL/IP/digest만으로 권한을 만들지 않으며 빈 본문을 조작하지 않습니다. 필수 source report fingerprint는 공개 SDK가 검증합니다. Pum은 opaque Observation::scope()의 route/revision/destination을 실제 route owner와 비교하며 같은 service/audience의 다른 설정 scope나 전역 source revision으로 대체하지 않습니다.
 
-HumanObservedProjectionPermits Issue/Observe는 실제 Authority/View, 같은 human_users 정책, Sum 네트워크 증거, route/plan owner를 사용합니다. 실제 AAL1/2를 plan과 정책에 동일하게 전달합니다. AAL0/3, API-context Human, 클래스 간 grant fallback, metadata만으로 TOTP 승격은 거부합니다. 기존 role/network/resource 요건과 AAL3 거부를 유지합니다. 정책은 기존 Document CAS/DB로 게시하며 새 사용자 저장소를 만들지 않습니다.
+HumanObservedProjectionPermits Issue/Observe는 실제 Authority/View, 같은 human_users 정책, Sum 네트워크 증거, route/plan owner를 사용합니다. 실제 AAL1/2를 plan과 정책에 동일하게 전달합니다. AAL0/3, API-context Human, 클래스 간 grant fallback, metadata만으로 TOTP 승격은 거부합니다. 역할·네트워크·자원 요건을 적용합니다. 하한이 3인 정책은 컴파일 단계에서 거부합니다. 정책은 기존 Document CAS/DB로 게시하며 새 사용자 저장소를 만들지 않습니다.
 
 전송 ingress에서 caller callback/decode보다 먼저 원래 BOOTTIME admission과 policy/authentication generation을 고정합니다. private one-shot extension을 소비하며 헤더나 decode 후 재샘플로 대체하지 않습니다. 회수·교체·관측 record miss·재시작·만료는 거부합니다. 관측/refresh는 원래 수명을 연장하지 않습니다. current 관측은 시점 확인이며 분산 회수 lease나 비동기 snapshot 엔진이 아닙니다.
 

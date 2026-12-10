@@ -476,10 +476,10 @@ impl Authorization for Service {
             4 => pumgye_core::GuardEvidence::Unavailable,
             _ => return Err(Status::invalid_argument("guard evidence required")),
         };
-        if input.aal > 3
+        if !pumgye_core::policy_identifier(&input.subject)
+            || input.aal > 3
             || [
                 &input.service_id,
-                &input.subject,
                 &input.permission,
                 &input.information_class,
             ]
@@ -869,8 +869,14 @@ mod tests {
             ]);
         }
         let owner = crate::tests::authority(root.path());
-        let document: crate::Document =
+        let mut document: crate::Document =
             serde_json::from_str(include_str!("../../../examples/resource-catalog.json")).unwrap();
+        document
+            .policy
+            .resources
+            .get_mut("db:orders")
+            .unwrap()
+            .minimum_aal = 1;
         owner.view.store(Arc::new(crate::View {
             compiled: document.policy.compile().unwrap(),
             document: crate::Document {
@@ -1020,7 +1026,7 @@ mod tests {
                 request_id: 42,
                 minimum_revision: 1,
                 ip: vec![192, 0, 2, 9],
-                aal: 2,
+                aal: 1,
                 guard: 1,
                 resource: "db:orders".into(),
                 action: "select".into(),
@@ -1055,7 +1061,7 @@ mod tests {
             .resources
             .get_mut("db:orders")
             .unwrap()
-            .minimum_aal = 3;
+            .minimum_aal = 2;
         owner.view.store(Arc::new(crate::View {
             compiled: document.policy.compile().unwrap(),
             document,
@@ -1070,7 +1076,7 @@ mod tests {
         assert_eq!(reply.verdict, 2);
         assert_eq!(reply.reason, "AssuranceDenied");
         let mut stronger = request(&owner.decision);
-        stronger.get_mut().aal = 3;
+        stronger.get_mut().aal = 2;
         assert_eq!(
             client.decide(stronger).await.unwrap().into_inner().verdict,
             1
@@ -1353,6 +1359,24 @@ mod tests {
             .metadata_mut()
             .insert("authorization", format!("Bearer {token}").parse().unwrap());
         request
+    }
+    #[tokio::test]
+    async fn legacy_decide_rejects_non_policy_subjects() {
+        let root = tempfile::tempdir().unwrap();
+        let authority = crate::tests::authority(root.path());
+        let service = Service(authority.clone());
+        for subject in ["two words", "a/b", "한글"] {
+            let mut query = request(&authority.decision);
+            query.get_mut().subject = subject.into();
+            assert_eq!(
+                service.decide(query).await.unwrap_err().code(),
+                tonic::Code::InvalidArgument
+            );
+        }
+        assert_eq!(
+            authority.queries.load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
     }
     #[tokio::test]
     async fn credentials_defaults_capacity_and_source_fence() {

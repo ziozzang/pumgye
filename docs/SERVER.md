@@ -34,6 +34,40 @@ is the SHA-256 fingerprint of the verified client certificate, supplied by the
 transport rather than a request header. Local plaintext records a loopback actor;
 individual Hangang administrator delegation remains an integration gate.
 
+## Reading policy warnings
+
+The authenticated status response lists every service with `require_guard: false` in
+`guard_optional_services` for the reported policy revision. Startup also logs those
+service names. In network-and-guard services, Observe or Unavailable evidence can
+pass the guard check. Explicit Deny still blocks. Kubernetes API services require
+this setting because they use a separate authorization context.
+
+`downstream_enforcement` is always `"unknown"`. Hangang owns each gate's
+`enforce` setting. With `enforce: false`, a refusal or an unreachable Pumgye
+does not block the request at that gate. Check the Hangang route configuration
+to verify enforcement. The Pumgye query count only counts evaluations.
+
+Role and resource `minimum_aal` accept 0, 1 and 2, the levels Hopae issues.
+Omission still means 0. At startup, a warning names each zero-floor role assigned
+through `human_users` or the untyped legacy `users` map in a network-and-guard
+service. Persisted policies can contain an explicit zero after default expansion,
+so both forms warn. Other role, network and resource requirements still apply.
+The legacy `evaluate` function takes service, permission and class. It checks role
+floors and does not look up the resource `minimum_aal`. Use resource decisions
+when access depends on a catalog floor.
+
+Before upgrading, inspect the active policy (and any bootstrap or source template)
+for floors of 3. Publication rejects these policies and recovery refuses to start
+with one committed. For a deliberately blocked grant, withdraw the assignment or
+action using the current version before upgrading. Set a lower floor only when
+access at that level is intended.
+
+For a policy compilation failure, the administrator receives HTTP 422 with
+`error`, `field` and `line` (one-based, in the submitted JSON). Array indices
+start at zero. A star masks private assignment keys and malformed identifier keys.
+For example, an unknown permission may point to
+`/policy/services/orders/roles/reader/permissions/0`. The accepted revision stays active.
+
 ## Wire contract
 
 Integers use network byte order. TLS ALPN is `ppg1`; early data is disabled.
@@ -53,7 +87,9 @@ Each query is preceded by u16 payload length (40–552). Payload offsets:
 | 20–35 | IPv6 bytes, or IPv4 bytes followed by 12 zero bytes |
 | 36 onward | Service, subject, permission, class: four u8 lengths followed by UTF-8 bytes |
 
-Identifiers are nonempty, at most 128 bytes, without control characters. Trailing,
+Subjects must match `[A-Za-z0-9_.:-]{1,128}` in PPG1, legacy HTTP and gRPC decisions.
+An invalid subject now closes a PPG1 connection, returns HTTP 400 or gRPC InvalidArgument.
+Send the canonical identity supplied by the identity authority. Other PPG1 identifiers are nonempty, at most 128 bytes, without control characters. Trailing,
 truncated, invalid-version/address/evidence/UTF-8 frames close the connection.
 Each reply is 32 bytes: version at 0, decision code at 1, zero reserved bytes at
 2–3, echoed request ID at 4–11, revision at 12–19, and zero bytes at 20–31. Decision
@@ -104,9 +140,10 @@ key lifecycle and downstream projection replay admission remain unfinished.
 
 `POST /v1/resource/decision` requires the decision credential (administrator
 credentials do not authorize it) and the existing authenticated listener policy.
-Its bounded 2 KiB JSON contains `resource`, `action`, `subject`, `ip`, `aal`,
-`guard` and optional `minimum_revision`. There is no caller-selected service,
-permission or information class; unknown fields are refused. Only a trusted
+Its bounded 2 KiB JSON requires `service_id`, `resource`, `action`, `subject`,
+`ip`, `aal` and `guard`. Only `minimum_revision` is optional. The trusted adapter
+supplies its service scope. Pumgye checks it against the catalog owner and looks
+up the permission and information class. Unknown fields are refused. Only a trusted
 enforcement adapter may supply identity/assurance/network evidence here.
 
 The response contains version/revision/allow/reason and zero TTL. Missing/stale
@@ -120,5 +157,3 @@ resource assurance, CAS catalog revocation, restart without bootstrap resurrecti
 and restoration. Router/workspace tests (33) and strict Clippy pass. This is an
 unsigned decision API, not authentication-receipt verification or permission
 issuance; resource gRPC, Hangang UI/dispatch and signed projection remain open.
-
-The unreleased resource endpoint requires `service_id` and rejects a resource owned by another service. Service scope comes from trusted enforcement context, never an application claim.

@@ -175,7 +175,7 @@ without SQL or request allocations.
 An empty catalog is omitted from serialization, preserving legacy policy shape.
 Nonempty catalogs require upgraded typed consumers; old strict consumers reject
 unknown fields. Existing service-level decision APIs retain their semantics and
-do not implicitly use resource classification. Resource query RPC, administrator
+do not look up the resource classification or resource `minimum_aal`. Resource query RPC, administrator
 UI, catalog-aware permit signing, DBMS adapters and operational qualification
 remain unfinished. No direct PostgreSQL access hook is enabled by this example.
 

@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='pumgye-kubernetes-owned-') as directory
     root = Path(directory)
     def run(*argv):
         subprocess.run(argv, check=True, capture_output=True)
-    run('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=fixture-ca', '-keyout', str(root/'ca.key'), '-out', str(root/'ca.pem'), '-addext', 'basicConstraints=critical,CA:TRUE')
+    run('openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=fixture-ca', '-keyout', str(root/'ca.key'), '-out', str(root/'ca.pem'), '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign')
     run('openssl', 'req', '-new', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost', '-keyout', str(root/'server.key'), '-out', str(root/'server.csr'))
     (root/'server.ext').write_text('basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n')
     run('openssl', 'x509', '-req', '-in', str(root/'server.csr'), '-CA', str(root/'ca.pem'), '-CAkey', str(root/'ca.key'), '-CAcreateserial', '-days', '1', '-extfile', str(root/'server.ext'), '-out', str(root/'server.pem'))

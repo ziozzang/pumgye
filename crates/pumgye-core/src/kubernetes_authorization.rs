@@ -153,34 +153,73 @@ impl Attributes {
     }
 }
 impl KubernetesAuthorization {
-    pub(super) fn compile(&self, policy: &CompiledPolicy) -> Result<CompiledMapping> {
-        ensure!(
-            self.version == 1 && self.principals.len() <= 4096 && self.routes.len() <= 4096,
-            "invalid Kubernetes mapping version or capacity"
+    pub(super) fn compile(&self, policy: &CompiledPolicy) -> Result<CompiledMapping, PolicyError> {
+        check!(
+            self.version == 1,
+            "unsupported Kubernetes mapping version",
+            "version"
+        );
+        check!(
+            self.principals.len() <= 4096,
+            "too many Kubernetes principals",
+            "principals"
+        );
+        check!(
+            self.routes.len() <= 4096,
+            "too many Kubernetes routes",
+            "routes"
         );
         let mut result = CompiledMapping::default();
-        for p in &self.principals {
-            ensure!(
-                cluster(&p.cluster)
-                    && text(&p.user)
-                    && p.user != "system:anonymous"
-                    && values(&p.required_groups, 64)
-                    && extra(&p.required_extra)
+        for (i, p) in self.principals.iter().enumerate() {
+            check!(
+                cluster(&p.cluster),
+                "invalid Kubernetes cluster",
+                "principals",
+                i,
+                "cluster"
+            );
+            check!(
+                text(&p.user) && p.user != "system:anonymous",
+                "invalid Kubernetes user",
+                "principals",
+                i,
+                "user"
+            );
+            check!(
+                values(&p.required_groups, 64)
                     && !p
                         .required_groups
                         .iter()
-                        .any(|g| g == "system:unauthenticated")
-                    && match &p.uid {
-                        UidMatch::Absent => true,
-                        UidMatch::Exact { value } => text(value),
-                    },
-                "invalid Kubernetes principal binding"
+                        .any(|g| g == "system:unauthenticated"),
+                "invalid Kubernetes groups",
+                "principals",
+                i,
+                "required_groups"
             );
-            ensure!(
+            check!(
+                extra(&p.required_extra),
+                "invalid Kubernetes extra constraints",
+                "principals",
+                i,
+                "required_extra"
+            );
+            if let UidMatch::Exact { value } = &p.uid {
+                check!(
+                    text(value),
+                    "invalid Kubernetes UID",
+                    "principals",
+                    i,
+                    "uid"
+                );
+            }
+            check!(
                 kubernetes_api_subject(&p.subject)
                     && p.subject.starts_with(&format!("k8sapi:{}:", p.cluster))
                     && p.subject.len() > p.cluster.len() + 8,
-                "Kubernetes subject cluster namespace mismatch"
+                "Kubernetes subject cluster namespace mismatch",
+                "principals",
+                i,
+                "subject"
             );
             let candidates = result
                 .principals
@@ -188,47 +227,80 @@ impl KubernetesAuthorization {
                 .or_default()
                 .entry(p.user.clone())
                 .or_default();
-            ensure!(
+            check!(
                 candidates.len() < 64 && !candidates.contains(p),
-                "duplicate or excessive Kubernetes principal candidates"
+                "duplicate or excessive Kubernetes principal candidates",
+                "principals",
+                i
             );
             let mut p = p.clone();
             p.required_groups.sort();
             for vs in p.required_extra.values_mut() {
                 vs.sort();
             }
-            ensure!(
+            check!(
                 !candidates.contains(&p),
-                "duplicate Kubernetes principal constraints"
+                "duplicate Kubernetes principal constraints",
+                "principals",
+                i
             );
             candidates.push(p);
         }
-        for r in &self.routes {
-            ensure!(
-                cluster(&r.cluster) && r.attributes.valid(),
-                "unsupported Kubernetes route attributes"
+        for (i, r) in self.routes.iter().enumerate() {
+            check!(
+                cluster(&r.cluster),
+                "invalid Kubernetes cluster",
+                "routes",
+                i,
+                "cluster"
             );
-            let target = policy
-                .resources
-                .get(&r.resource)
-                .ok_or_else(|| anyhow::anyhow!("unknown Kubernetes target resource"))?;
-            ensure!(
-                target.metadata.service == r.service && target.actions.contains_key(&r.action),
-                "invalid Kubernetes target scope or action"
+            check!(
+                r.attributes.valid(),
+                "unsupported Kubernetes route attributes",
+                "routes",
+                i,
+                "attributes"
             );
-            ensure!(
+            let target = policy.resources.get(&r.resource).ok_or_else(|| {
+                issue!(
+                    "unknown Kubernetes target resource",
+                    "routes",
+                    i,
+                    "resource"
+                )
+            })?;
+            check!(
+                target.metadata.service == r.service,
+                "invalid Kubernetes target service",
+                "routes",
+                i,
+                "service"
+            );
+            check!(
+                target.actions.contains_key(&r.action),
+                "unknown Kubernetes target action",
+                "routes",
+                i,
+                "action"
+            );
+            check!(
                 policy.services[&r.service].authorization_context
                     == AuthorizationContext::KubernetesApi,
-                "Kubernetes route requires explicit API context"
+                "Kubernetes route requires explicit API context",
+                "routes",
+                i,
+                "service"
             );
-            ensure!(
+            check!(
                 result
                     .routes
                     .entry(r.cluster.clone())
                     .or_default()
                     .insert(r.attributes.clone(), r.clone())
                     .is_none(),
-                "duplicate Kubernetes route"
+                "duplicate Kubernetes route",
+                "routes",
+                i
             );
         }
         Ok(result)

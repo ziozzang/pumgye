@@ -10,7 +10,7 @@ a.origin_binary=a.generator if a.fast_origin else None;a.gateway_binary=a.gatewa
 with tempfile.TemporaryDirectory(prefix='owned-native-chain-')as folder:
  root=Path(folder);owner=None;fixture=None;log=None
  def openssl(*argv):subprocess.run(['openssl',*argv],check=True,capture_output=True)
- openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=owned-ca','-keyout',str(root/'rpc-ca.key'),'-out',str(root/'rpc-ca.pem'),'-addext','basicConstraints=critical,CA:TRUE')
+ openssl('req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=owned-ca','-keyout',str(root/'rpc-ca.key'),'-out',str(root/'rpc-ca.pem'),'-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign')
  for name,usage in [('rpc-server','serverAuth'),('rpc-client','clientAuth')]:
   openssl('req','-new','-newkey','rsa:2048','-nodes','-subj','/CN='+name,'-keyout',str(root/(name+'.key')),'-out',str(root/(name+'.csr')))
   (root/(name+'.ext')).write_text('basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage='+usage+'\nsubjectAltName=IP:127.0.0.1\n')

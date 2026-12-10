@@ -10,7 +10,7 @@ def main(binary):
  with tempfile.TemporaryDirectory(prefix='owned-sar-cli-') as directory:
   root=pathlib.Path(directory);os.chmod(root,0o700)
   def openssl(*args):subprocess.run(['openssl',*args],cwd=root,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
-  openssl('req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes','-days','1','-subj','/CN=owned-ca','-keyout','ca.key','-out','ca.pem','-addext','basicConstraints=critical,CA:TRUE')
+  openssl('req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes','-days','1','-subj','/CN=owned-ca','-keyout','ca.key','-out','ca.pem','-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign')
   for name,usage in [('server','serverAuth'),('client','clientAuth')]:
    openssl('req','-new','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes','-subj','/CN=owned-peer','-keyout',name+'.key','-out',name+'.csr')
    (root/(name+'.ext')).write_text('basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage='+usage+'\nsubjectAltName=DNS:sar.test\n')
@@ -34,11 +34,25 @@ def main(binary):
    try:
     context=ssl.create_default_context(cafile=str(root/'ca.pem'));context.load_cert_chain(str(root/'client.pem'),str(root/'client.key'))
     # Deliberately no ALPN: ordinary verified HTTP1 TLS clients remain supported.
-    for _ in range(150):
+    # The server keeps running but never accepts on a shared runner, and waiting
+    # ten times longer changed nothing, so slowness is not the cause. Report what
+    # the server itself wrote instead of only that the port stayed closed: without
+    # it the failure names a symptom and no reason, and the log is discarded with
+    # the temporary directory. The loop still asserts the process is alive on every
+    # attempt, so a server that exits is reported at once.
+    # Retry only while the port is still closed. A rejected certificate is a
+    # verdict, not a delay: retrying one for fifteen seconds reported "not ready"
+    # for a chain the client was never going to accept, which is how a CA without
+    # a key-usage extension read as a slow server for two months.
+    for _ in range(300):
      try:stream=context.wrap_socket(socket.create_connection(('127.0.0.1',sar),timeout=2),server_hostname='sar.test');break
-     except (OSError,ssl.SSLError):
-      assert proc.poll() is None,'actual listener process exited';time.sleep(.02)
-    else:raise AssertionError('actual SAR listener not ready')
+     except ssl.SSLError as error:
+      raise AssertionError('actual listener refused the TLS session: %r\nserver log:\n%s'%(error,(root/'process.log').read_text())) from error
+     except OSError as error:
+      last=error
+      assert proc.poll() is None,'actual listener process exited\n'+(root/'process.log').read_text()
+      time.sleep(.05)
+    else:raise AssertionError('actual SAR listener never accepted on 127.0.0.1:%d\nlast connection error: %r\nserver log:\n%s'%(sar,last,(root/'process.log').read_text()))
     stream.settimeout(3);file=stream.makefile('rb');payload=(pathlib.Path(__file__).parent/'fixtures/sar-v1-generated-shape.json').read_bytes()
     for index,allow in enumerate([True,False,True]):
      if index:

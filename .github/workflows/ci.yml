@@ -9,6 +9,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      # The gateway gRPC schema is compiled at build time, so the schema compiler
+      # has to be on the machine or every step below stops before it starts.
+      - name: Protocol schema compiler
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - name: Rust toolchain
         run: rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy
       - run: cargo +1.96.0 fmt --all --check
